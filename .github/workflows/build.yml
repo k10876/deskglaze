@@ -1,0 +1,49 @@
+# 构建 Windows x64 / arm64 可执行文件并上传为 Actions 制品（支持推送触发和手动触发）
+name: build
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, arch: x64 }
+          - { os: windows-11-arm, arch: arm64 }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      # arm64 的镜像不一定带 Rust
+      - name: 准备 Rust
+        run: |
+          if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+            Invoke-WebRequest "https://static.rust-lang.org/rustup/dist/aarch64-pc-windows-msvc/rustup-init.exe" -OutFile "$env:RUNNER_TEMP/rustup-init.exe"
+            & "$env:RUNNER_TEMP/rustup-init.exe" -y --profile minimal
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            "$env:USERPROFILE\.cargo\bin" >> $env:GITHUB_PATH
+          }
+      - run: .github/test.ps1
+      - run: cargo build --release --locked
+      - name: 核对架构
+        run: |
+          $b = [IO.File]::ReadAllBytes("$PWD/target/release/deskglaze.exe")
+          $m = [BitConverter]::ToUInt16($b, [BitConverter]::ToInt32($b, 60) + 4)
+          if ($m -ne @{ x64 = 0x8664; arm64 = 0xAA64 }["${{ matrix.arch }}"]) { throw "exe 的架构不对：$m" }
+      - name: 打包
+        run: |
+          $d = "DeskGlaze"
+          New-Item -ItemType Directory $d | Out-Null
+          Copy-Item target/release/deskglaze.exe, LICENSE, dist/*.cmd $d
+          Compress-Archive $d "DeskGlaze-${{ matrix.arch }}.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DeskGlaze-${{ matrix.arch }}
+          path: DeskGlaze-${{ matrix.arch }}.zip
+          if-no-files-found: error
